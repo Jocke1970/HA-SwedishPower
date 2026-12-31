@@ -105,10 +105,20 @@ async def _setup_entry(hass):
 def _sensor_states(hass, entry):
     registry = er.async_get(hass)
     records = er.async_entries_for_config_entry(registry, entry.entry_id)
-    assert len(records) == 14, [(r.entity_id, r.unique_id) for r in records]
+    assert len(records) == 22, [(r.entity_id, r.unique_id) for r in records]
     return {
         r.unique_id: hass.states.get(r.entity_id)
         for r in records if "_reactor_" not in r.unique_id
+        and not r.unique_id.endswith("_quality")
+    }
+
+
+def _quality_states(hass, entry):
+    registry = er.async_get(hass)
+    records = er.async_entries_for_config_entry(registry, entry.entry_id)
+    return {
+        r.unique_id: hass.states.get(r.entity_id)
+        for r in records if r.unique_id.endswith("_quality")
     }
 
 
@@ -424,3 +434,66 @@ async def test_stale_reactor_is_unavailable_but_others_remain_valid(hass, mocked
     assert states["swedish_power_se_reactor_r4_mw"].state == "unavailable"
     assert float(states["swedish_power_se_reactor_f2_mw"].state) == 1129.125
     assert float(states["swedish_power_se_reactor_o3_mw"].state) == 1432
+
+
+async def test_quality_diagnostics_survive_individual_staleness(hass, mocked_statnett):
+    """MW goes unavailable but its quality sensor retains source metadata."""
+    _, production, _ = mocked_statnett
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.statnett
+    quality = _quality_states(hass, entry)
+    assert len(quality) == 8
+    assert quality["swedish_power_se_consumption_quality"].state == "valid"
+    last_trusted = quality["swedish_power_se_consumption_quality"].attributes[
+        "last_trusted_source_measured_at"
+    ]
+
+    production["ConsumptionData"][0]["measuredAt"] = (
+        datetime.now(timezone.utc) - timedelta(minutes=101)
+    ).isoformat()
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert _sensor_states(hass, entry)["swedish_power_se_consumption"].state == "unavailable"
+    assert float(_sensor_states(hass, entry)["swedish_power_se_production"].state) == 20323
+    status = _quality_states(hass, entry)["swedish_power_se_consumption_quality"]
+    assert status.state == "stale"
+    assert status.attributes["source_quality"] == "stale"
+    assert status.attributes["source_age_minutes"] >= 100
+    assert status.attributes["last_trusted_source_measured_at"] == last_trusted
+    assert status.attributes["source_update_success"] is True
+
+
+async def test_quality_diagnostics_survive_coordinator_failure(hass, mocked_statnett):
+    """A global fetch outage must not make quality entities unavailable."""
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.statnett
+
+    async def failing(_path):
+        raise TimeoutError("simulated source outage")
+
+    with patch.object(coordinator, "_async_get_json", failing):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert _sensor_states(hass, entry)["swedish_power_se_production"].state == "unavailable"
+    quality = _quality_states(hass, entry)["swedish_power_se_production_quality"]
+    assert quality.state == "source_unavailable"
+    assert quality.attributes["last_error_kind"] == "TimeoutError"
+    assert quality.attributes["last_successful_fetch_at"] is not None
+
+
+async def test_quality_flags_do_not_change_mw_or_recorded_values(hass, mocked_statnett):
+    """A suspicious source value stays as original MW but has a warning."""
+    _, production, _ = mocked_statnett
+    entry = await _setup_entry(hass)
+    coordinator = entry.runtime_data.statnett
+    production["ConsumptionData"][0]["value"] = "946"
+    production["NetExchangeData"][0]["value"] = "-19377"
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    raw = _sensor_states(hass, entry)["swedish_power_se_consumption"]
+    assert float(raw.state) == 946
+    assert raw.attributes["quality"] == "valid"
+    warning = _quality_states(hass, entry)["swedish_power_se_consumption_quality"]
+    assert warning.state == "suspect"
+    assert "rapid_change" in warning.attributes["warnings"]
+

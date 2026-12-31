@@ -53,6 +53,30 @@
       },
       "reactor_o3": {
         "name": "Oskarshamn 3"
+      },
+      "quality_production": {
+        "name": "Datakvalitet – Total elproduktion"
+      },
+      "quality_consumption": {
+        "name": "Datakvalitet – Total elförbrukning"
+      },
+      "quality_net_exchange": {
+        "name": "Datakvalitet – Nettoutbyte (råtecken)"
+      },
+      "quality_hydro": {
+        "name": "Datakvalitet – Vattenkraft"
+      },
+      "quality_wind": {
+        "name": "Datakvalitet – Vindkraft"
+      },
+      "quality_nuclear": {
+        "name": "Datakvalitet – Kärnkraft"
+      },
+      "quality_thermal": {
+        "name": "Datakvalitet – Värmekraft"
+      },
+      "quality_other": {
+        "name": "Datakvalitet – Övrig produktion"
       }
     }
   }

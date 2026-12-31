@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -9,6 +11,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -37,9 +40,13 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Expose eight national and six independent reactor MW sensors."""
+    """Expose eight national MW, eight quality and six reactor MW sensors."""
     runtime = entry.runtime_data
     entities = [SwedishPowerSensor(runtime.statnett, description) for description in DESCRIPTIONS]
+    entities.extend(
+        SwedishPowerQualitySensor(runtime.statnett, description.key)
+        for description in DESCRIPTIONS
+    )
     for plant, source in runtime.reactors.items():
         for reactor in VATTENFALL_REACTORS.get(plant, ("O3",)):
             entities.append(SwedishReactorPowerSensor(source, reactor))
@@ -105,6 +112,88 @@ class SwedishPowerSensor(CoordinatorEntity[SwedishPowerCoordinator], SensorEntit
             "period_start_label": reading.period_start_label,
             "period_end_label": reading.period_end_label,
             "data_kind": "source_reported; actual/forecast mix not independently verified",
+        }
+
+
+
+class SwedishPowerQualitySensor(CoordinatorEntity[SwedishPowerCoordinator], SensorEntity):
+    """Report source and plausibility health even if the numeric sensor is offline."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:shield-search"
+
+    def __init__(self, coordinator: SwedishPowerCoordinator, metric: str) -> None:
+        super().__init__(coordinator)
+        self._metric = metric
+        self.entity_description = SensorEntityDescription(
+            key=f"quality_{metric}", translation_key=f"quality_{metric}"
+        )
+        self._attr_unique_id = f"{DOMAIN}_se_{metric}_quality"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, "sweden")},
+            name="Swedish Power Sweden",
+            manufacturer="Statnett (data source)",
+            model="Swedish national electricity overview",
+        )
+
+    @property
+    def available(self) -> bool:
+        """Never inherit the failed coordinator's unavailable state."""
+        return True
+
+    @property
+    def _reading(self):
+        data = self.coordinator.data
+        return data.production.readings.get(self._metric) if data else None
+
+    @property
+    def native_value(self) -> str:
+        if not self.coordinator.last_update_success:
+            return "source_unavailable"
+        reading = self._reading
+        if reading is None:
+            return "missing"
+        if reading.quality != "valid":
+            return reading.quality
+        assessment = self.coordinator.data.assessments.get(self._metric)
+        return "suspect" if assessment and assessment.warnings else "valid"
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        coordinator = self.coordinator
+        reading = self._reading
+        data = coordinator.data
+        assessment = data.assessments.get(self._metric) if data else None
+        measured = reading.measured_at if reading else None
+        age = (
+            (datetime.now(timezone.utc) - measured).total_seconds() / 60
+            if measured else None
+        )
+        trusted = coordinator.last_trusted_measured_at.get(self._metric)
+        return {
+            "metric": self._metric,
+            "source": SOURCE,
+            "source_quality": reading.quality if reading else "missing",
+            "quality_reason": self.native_value,
+            "warnings": list(assessment.warnings) if assessment else [],
+            "change_mw": assessment.change_mw if assessment else None,
+            "change_pct": assessment.change_pct if assessment else None,
+            "generation_parts_delta_mw": assessment.parts_delta_mw if assessment else None,
+            "last_source_measured_at": measured.isoformat() if measured else None,
+            "last_trusted_source_measured_at": trusted.isoformat() if trusted else None,
+            "source_age_minutes": round(age, 1) if age is not None else None,
+            "last_attempt_at": (
+                coordinator.last_attempt_at.isoformat()
+                if coordinator.last_attempt_at else None
+            ),
+            "last_successful_fetch_at": (
+                coordinator.last_success_at.isoformat()
+                if coordinator.last_success_at else None
+            ),
+            "last_error_kind": coordinator.last_error_kind,
+            "source_update_success": coordinator.last_update_success,
+            "warning_policy": "heuristic only; raw MW unmodified",
         }
 
 

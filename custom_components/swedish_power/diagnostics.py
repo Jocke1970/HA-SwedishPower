@@ -29,6 +29,12 @@ async def async_get_config_entry_diagnostics(
         "source": "Statnett Driftsdata",
         "poll_interval_seconds": 900,
         "last_update_success": coordinator.last_update_success,
+        "last_attempt_at": coordinator.last_attempt_at.isoformat() if coordinator.last_attempt_at else None,
+        "last_success_at": coordinator.last_success_at.isoformat() if coordinator.last_success_at else None,
+        "last_error_kind": coordinator.last_error_kind,
+        "last_trusted_measured_at": {
+            key: at.isoformat() for key, at in coordinator.last_trusted_measured_at.items()
+        },
         "fetched_at": prod.fetched_at.isoformat(),
         "source_snapshot_at": prod.snapshot_at.isoformat() if prod.snapshot_at else None,
         "readings": {
@@ -41,6 +47,15 @@ async def async_get_config_entry_diagnostics(
             for key, reading in prod.readings.items()
         },
         "checks": prod.checks,
+        "quality_assessments": {
+            key: {
+                "warnings": list(assessment.warnings),
+                "change_mw": assessment.change_mw,
+                "change_pct": assessment.change_pct,
+                "generation_parts_delta_mw": assessment.parts_delta_mw,
+            }
+            for key, assessment in data.assessments.items()
+        },
         "sweden_flow_count": len(data.raw_flows),
         "internal_area_flow_count": sum(1 for r in data.raw_flows if r.area_type == "internal"),
         "flow_error": data.flow_error,
